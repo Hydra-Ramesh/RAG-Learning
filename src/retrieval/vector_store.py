@@ -93,9 +93,96 @@ class UpstashVectorStore:
 
 
 # Query 
+def query(
+        self,
+        query_vector: list[float],
+        top_k: int = 8,
+        namespace: str = "",
+        doc_ids: list[str] | None = None,
+        include_vectors: bool = True,
+) -> list[RetrievedChunk]:
+    metadata_filter = build_doc_filter(doc_ids)
+    result = self._index.query(
+        vector=query_vector,
+        top_k=top_k,
+        namespace=namespace,
+        filter=metadata_filter,
+        include_vectors=include_vectors
+    )
+    chunks: list[RetrievedChunk]=[]
+    for match in results:
+        meta = match.metadata or {}
+        score = float(match.score)
+        chunks.append(
+            RetrievedChunk(
+                id=match.id,
+                doc_id=str(meta.get("doc_id", "")),
+                source=str(meta.get("source", "")),
+                page=(meta.get("page", "?")),
+                chunk_index=int(meta.get("chunk_index", 0)),
+                text=str(meta.get("text", "")),
+                dense_score=score,
+                final_score=score,
+                vector=match.vector if include_vectors else None
+            )
+        )
+        return chunks
 
 # Delete
-
+def delete(self, doc_id: str, namespace: str = "") -> int:
+    if not _HEX_ID_RE.match(doc_id):
+        raise ValueError(f"Invalid doc_id: {doc_id}")
+    result=self._index.delete_(prefix=f"{doc_id}: ",namespace=namespace)
+    return int(getattr(result, "deleted", 0))
 # Reset
-
+def reset(self, namespace: str = "") -> None:
+    self._index.reset(namespace=namespace)
 # List
+def list_document(self, namespace: str = "", max_scan: int = 1000) -> list[DocumentSummary]:
+    docs: dict[str, dict[str, object]]= {}
+    cursor = ""
+    scanned = 0
+
+    while scanned < max_scan:
+        limit = min(100, max_scan - scanned)
+        page = self._index.range(
+            cursor = cursor,
+            limit = limit,
+            include_metadata = True,
+            namespace = namespace
+        )
+        vetors = page.vectors or []
+        if not vectors:
+            break
+
+        for vec in vectors:
+            scanned += 1
+            meta = vec.metadata or {}
+            doc_id = str(meta.get("doc_id", ""))
+            source = str(meta.get("source", ""))
+
+            if not doc_id:
+                continue
+            entry = docs.setdefault(
+                doc_id,
+                {
+                    "source": source,
+                    "chunk_count": 0,
+                    "total_pages": int(meta.get("total_pages", 1) or 1)
+                },
+            )
+            entry["chunk_count"] = int(entry["chunk_count"])+1
+        if not page.next_cursor or page.next_cursor == "0" or page.next_cursor == cursor:
+            break
+        cursor = page.next_cursor
+
+    summaries = [
+        DocumentSummary(
+                doc_id=doc_id,
+                source=entry["source"],
+                chunk_count=entry["chunk_count"],
+                total_pages=entry["total_pages"]
+            )
+            for doc_id, entry in docs.items()
+        ]
+    return sorted(summaries, key=lambda d: d.source.lower())
